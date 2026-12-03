@@ -1,0 +1,31 @@
+{
+  "name": "be-protocol",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "node dist/main.js",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "sync-shared": "cp ../api-protocol/src/db/schema.ts src/db/schema.ts && cp ../api-protocol/src/lib/crypto.ts src/lib/crypto.ts"
+  },
+  "dependencies": {
+    "@nktkas/hyperliquid": "^0.33.3",
+    "dotenv": "^18.0.10",
+    "drizzle-orm": "^0.45.4",
+    "libsodium-wrappers": "^0.8.4",
+    "pino": "^9.9.0",
+    "postgres": "^4.2.0",
+    "viem": "^2.58.8",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/libsodium-wrappers": "^0.7.14",
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
