@@ -1,6 +1,7 @@
 import { createEvmClient, EvmAccounts, EvmLogSource } from "./chain/hyperevm.js";
 import { config } from "./config.js";
 import {
+  FUNDER_ADDRESS,
   LEADER_LOCK_KEY,
   LEADER_RETRY_MS,
   STALE_EXECUTING_MS,
@@ -19,6 +20,7 @@ import { initCrypto } from "./lib/crypto.js";
 import { CommandExecutor } from "./modules/commands/executor.js";
 import { DbCommandRepo } from "./modules/commands/repo.js";
 import { CommandWorker } from "./modules/commands/worker.js";
+import { FunderForwarder, FUNDER_SOURCES } from "./modules/funding/funder-forwarder.js";
 import { DbFundingStore } from "./modules/funding/funding-store.js";
 import { FundingSweeper } from "./modules/funding/funding-sweeper.js";
 import { FundingWatcher } from "./modules/funding/funding-watcher.js";
@@ -103,10 +105,22 @@ const watcher = new FundingWatcher(
   bus,
   logger,
   config.evmStartBlock,
+  config.evmLogChunkBlocks,
+  config.evmPollIntervalMs,
+  Boolean(config.funderPrivateKey),
 );
+// With a funder configured it pays out borrow and deposit margin, so the spot-to-perp sweeper stays idle.
 const sweeper = new FundingSweeper({ bus, log: logger, store: fundingStore, agents: agentRepo, info, traders });
+const forwarder = config.funderPrivateKey
+  ? new FunderForwarder({ bus, log: logger, store: fundingStore, info, traders, funderKey: config.funderPrivateKey })
+  : undefined;
+if (forwarder && forwarder.funder.toLowerCase() !== FUNDER_ADDRESS.toLowerCase()) {
+  throw new Error(`FUNDER_PRIVATE_KEY is for ${forwarder.funder}, but Account.borrow pays ${FUNDER_ADDRESS}`);
+}
+if (forwarder) logger.info({ funder: forwarder.funder, sources: FUNDER_SOURCES }, "funder forwarding enabled");
 watcher.start();
-sweeper.start();
+if (forwarder) forwarder.start();
+else sweeper.start();
 
 const health = startHealthServer(config.healthPort, () => ({
   status: "ok",
@@ -124,6 +138,7 @@ async function shutdown(signal: string) {
   health.close();
   watcher.stop();
   sweeper.stop();
+  forwarder?.stop();
   clearInterval(recoveryTimer);
   clearInterval(commandRecoveryTimer);
   await sync.stop();

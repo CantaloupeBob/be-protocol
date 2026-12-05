@@ -11,13 +11,15 @@ const USDC_DECIMALS = 6;
  * The part of an Account event the sweeper cares about: margin that was left in
  * Core spot (rather than going straight to perp). Everything else is ignored.
  */
-export function toIntent(log: AccountLog): NewIntent | null {
+export function toIntent(log: AccountLog, funderMode = false): NewIntent | null {
   const base = { hlAccountAddress: log.address, txHash: log.txHash, logIndex: log.logIndex };
   if (log.event === "Borrowed") {
-    if (log.marginAmount === 0n || log.marginToPerp) return null;
+    // In funder mode the contract sends margin to the funder EOA, which pays it out on Core (see FunderForwarder).
+    if (log.marginAmount === 0n || (log.marginToPerp && !funderMode)) return null;
     return { ...base, source: "borrow", amountUsdc: formatUnits(log.marginAmount, USDC_DECIMALS) };
   }
-  if (log.amount === 0n || log.toPerp) return null;
+  // In funder mode deposits are paid out by the funder too, whatever the contract reports.
+  if (log.amount === 0n || (log.toPerp && !funderMode)) return null;
   return { ...base, source: "deposit", amountUsdc: formatUnits(log.amount, USDC_DECIMALS) };
 }
 
@@ -41,6 +43,9 @@ export class FundingWatcher {
     private readonly bus: EventBus,
     private readonly log: Logger,
     private readonly startBlock?: number,
+    private readonly chunkBlocks: number = EVM_LOG_CHUNK_BLOCKS,
+    private readonly pollIntervalMs: number = EVM_POLL_INTERVAL_MS,
+    private readonly funderMode = false,
   ) {}
 
   start(): void {
@@ -51,7 +56,7 @@ export class FundingWatcher {
       } catch (err) {
         this.log.error({ err }, "account event poll failed");
       }
-      if (this.running) this.timer = setTimeout(loop, EVM_POLL_INTERVAL_MS);
+      if (this.running) this.timer = setTimeout(loop, this.pollIntervalMs);
     };
     void loop();
   }
@@ -69,9 +74,11 @@ export class FundingWatcher {
     let created = 0;
 
     while (from <= latest) {
-      const to = Math.min(from + EVM_LOG_CHUNK_BLOCKS - 1, latest);
-      for (const log of await this.source.accountLogs(from, to)) {
-        const intent = toIntent(log);
+      const to = Math.min(from + this.chunkBlocks - 1, latest);
+      const logs = await this.source.accountLogs(from, to);
+      await this.accounts.prefetch?.(logs.map((l) => l.address));
+      for (const log of logs) {
+        const intent = toIntent(log, this.funderMode);
         if (!intent) continue;
         if (!(await this.accounts.isAccount(log.address))) {
           this.log.warn({ emitter: log.address, tx: log.txHash }, "ignoring Account-shaped event from a non-Account");

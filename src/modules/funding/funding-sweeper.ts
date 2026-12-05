@@ -11,7 +11,7 @@ import type { Agent, FundingIntent } from "../../db/schema.js";
 import type { HlInfo, TraderFactory } from "../../hl/ports.js";
 import { agentPrivateKey } from "../agents/keystore.js";
 import type { AgentRepo } from "../triggers/repo.js";
-import type { FundingStore } from "./funding-store.js";
+import type { FundingSource, FundingStore } from "./funding-store.js";
 
 export interface SweeperDeps {
   bus: EventBus;
@@ -22,6 +22,8 @@ export interface SweeperDeps {
   traders: TraderFactory;
   keyOf?: (agent: Agent) => `0x${string}`;
   now?: () => number;
+  /** Only handle intents from these sources (the funder forwarder owns the rest). */
+  sources?: FundingSource[];
 }
 
 /** USDC has 6 decimals; floor so we never try to move more than is there. */
@@ -65,7 +67,7 @@ export class FundingSweeper {
   }
 
   async sweepAll(): Promise<void> {
-    for (const account of await this.d.store.pendingAccounts()) await this.sweepAccount(account);
+    for (const account of await this.d.store.pendingAccounts(this.d.sources)) await this.sweepAccount(account);
   }
 
   async sweepAccount(account: string): Promise<void> {
@@ -81,7 +83,7 @@ export class FundingSweeper {
   }
 
   private async sweep(account: Address): Promise<void> {
-    const intents = await this.d.store.pendingFor(account);
+    const intents = await this.d.store.pendingFor(account, this.d.sources);
     if (intents.length === 0) return;
     const log = this.d.log.child({ account });
 

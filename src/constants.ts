@@ -34,6 +34,7 @@ export const FUNDING_MAX_ATTEMPTS = 10;
 export const FUNDING_LANDING_WAIT_MS = 60_000;
 /** A pending intent with nothing in Core spot to move for this long is given up on. */
 export const FUNDING_GIVE_UP_MS = 60 * 60_000;
+/** Default `eth_getLogs` block range per request; override with EVM_LOG_CHUNK_BLOCKS (e.g. 10 on Alchemy's free tier). */
 export const EVM_LOG_CHUNK_BLOCKS = 500;
 export const EVM_POLL_INTERVAL_MS = 3_000;
 export const ACCOUNT_EVENTS_CURSOR = "account_events";
@@ -52,3 +53,6 @@ export const COMMAND_INTERRUPTED_ERROR = "Interrupted by a restart; check the Ac
 // Leader election
 export const LEADER_LOCK_KEY = 7_315_421_907;
 export const LEADER_RETRY_MS = 5_000;
+
+/** Must match the funder hard-coded in `Account.borrow` (testnet workaround for broken EVM -> Core bridging). */
+export const FUNDER_ADDRESS = "0xadDC5336169ef173709b47A604c144bE0b4fD539";

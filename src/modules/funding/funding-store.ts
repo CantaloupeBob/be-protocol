@@ -1,10 +1,12 @@
-import { and, asc, eq, sql as dsql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql as dsql } from "drizzle-orm";
 import type { db as Db } from "../../db/client.js";
 import { chainCursors, fundingIntents, type FundingIntent } from "../../db/schema.js";
 
+export type FundingSource = "borrow" | "deposit";
+
 export interface NewIntent {
   hlAccountAddress: string;
-  source: "borrow" | "deposit";
+  source: FundingSource;
   /** USDC, decimal string. */
   amountUsdc: string;
   txHash: string;
@@ -16,9 +18,10 @@ export interface FundingStore {
   setCursor(name: string, block: number): Promise<void>;
   /** False if this exact event was already recorded. */
   insertIntent(i: NewIntent): Promise<boolean>;
-  pendingAccounts(): Promise<string[]>;
+  /** Optionally limited to some sources. */
+  pendingAccounts(sources?: FundingSource[]): Promise<string[]>;
   /** Oldest first. */
-  pendingFor(account: string): Promise<FundingIntent[]>;
+  pendingFor(account: string, sources?: FundingSource[]): Promise<FundingIntent[]>;
   markSwept(id: string, sweptUsdc: string): Promise<void>;
   markSkipped(id: string, reason: string): Promise<void>;
   /** Counts the attempt; fails the intent once `maxAttempts` is reached. */
@@ -49,19 +52,25 @@ export class DbFundingStore implements FundingStore {
     return rows.length > 0;
   }
 
-  async pendingAccounts() {
+  async pendingAccounts(sources?: FundingSource[]) {
     const rows = await this.db
       .selectDistinct({ account: fundingIntents.hlAccountAddress })
       .from(fundingIntents)
-      .where(eq(fundingIntents.status, "pending"));
+      .where(and(eq(fundingIntents.status, "pending"), sources ? inArray(fundingIntents.source, sources) : undefined));
     return rows.map((r) => r.account);
   }
 
-  pendingFor(account: string) {
+  pendingFor(account: string, sources?: FundingSource[]) {
     return this.db
       .select()
       .from(fundingIntents)
-      .where(and(eq(fundingIntents.hlAccountAddress, account), eq(fundingIntents.status, "pending")))
+      .where(
+        and(
+          eq(fundingIntents.hlAccountAddress, account),
+          eq(fundingIntents.status, "pending"),
+          sources ? inArray(fundingIntents.source, sources) : undefined,
+        ),
+      )
       .orderBy(asc(fundingIntents.createdAt));
   }
 

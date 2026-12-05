@@ -237,5 +237,16 @@ export class FakeTrader implements AgentTrader {
 export class FakeTraders implements TraderFactory {
   constructor(public trader = new FakeTrader()) {}
   keys: Hex[] = [];
+  funderPayouts: { destination: Address; token: string; amount: string }[] = [];
+  failFunder?: Error;
   forAgent(key: Hex) { this.keys.push(key); return this.trader; }
+  forFunder(key: Hex) {
+    this.keys.push(key);
+    return {
+      sendPerpUsdc: async (p: { destination: Address; token: string; amount: string }) => {
+        if (this.failFunder) throw this.failFunder;
+        this.funderPayouts.push(p);
+      },
+    };
+  }
 }

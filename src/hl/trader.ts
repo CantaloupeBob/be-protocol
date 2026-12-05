@@ -6,6 +6,7 @@ import {
   HlRejectedError,
   type AgentTrader,
   type CancelOutcome,
+  type FunderTrader,
   type OrderOutcome,
   type OrderSpec,
   type TraderFactory,
@@ -117,11 +118,28 @@ export class SdkTrader implements AgentTrader {
   }
 }
 
+export class SdkFunder implements FunderTrader {
+  constructor(private readonly exchange: ExchangeClient) {}
+
+  async sendPerpUsdc(p: { destination: Hex; token: string; amount: string }): Promise<void> {
+    try {
+      await this.exchange.sendAsset({ destination: p.destination, sourceDex: "", destinationDex: "", token: p.token, amount: p.amount });
+    } catch (err) {
+      if (err instanceof ApiRequestError) throw new HlRejectedError(err.message);
+      throw err;
+    }
+  }
+}
+
 export class SdkTraderFactory implements TraderFactory {
   constructor(private readonly transport: HttpTransport) {}
 
   forAgent(privateKey: Hex): AgentTrader {
     const wallet = privateKeyToAccount(privateKey);
     return new SdkTrader(new ExchangeClient({ transport: this.transport, wallet }));
+  }
+
+  forFunder(privateKey: Hex): FunderTrader {
+    return new SdkFunder(new ExchangeClient({ transport: this.transport, wallet: privateKeyToAccount(privateKey) }));
   }
 }

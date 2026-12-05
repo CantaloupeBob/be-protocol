@@ -3,7 +3,8 @@ import type { Address } from "viem";
 import type { AccountLog, AccountRegistry, LogSource } from "../src/chain/hyperevm.js";
 import type { FundingIntent } from "../src/db/schema.js";
 import { FUNDING_GIVE_UP_MS, FUNDING_LANDING_WAIT_MS } from "../src/constants.js";
-import type { FundingStore, NewIntent } from "../src/modules/funding/funding-store.js";
+import type { FundingSource, FundingStore, NewIntent } from "../src/modules/funding/funding-store.js";
+import { FunderForwarder } from "../src/modules/funding/funder-forwarder.js";
 import { FundingSweeper, formatUsdc } from "../src/modules/funding/funding-sweeper.js";
 import { FundingWatcher, toIntent } from "../src/modules/funding/funding-watcher.js";
 import {
@@ -24,8 +25,12 @@ class FakeFundingStore implements FundingStore {
     });
     return true;
   }
-  async pendingAccounts() { return [...new Set(this.intents.filter((i) => i.status === "pending").map((i) => i.hlAccountAddress))]; }
-  async pendingFor(account: string) { return this.intents.filter((i) => i.hlAccountAddress === account && i.status === "pending"); }
+  async pendingAccounts(sources?: FundingSource[]) {
+    return [...new Set(this.intents.filter((i) => i.status === "pending" && (!sources || sources.includes(i.source))).map((i) => i.hlAccountAddress))];
+  }
+  async pendingFor(account: string, sources?: FundingSource[]) {
+    return this.intents.filter((i) => i.hlAccountAddress === account && i.status === "pending" && (!sources || sources.includes(i.source)));
+  }
   private find(id: string) { return this.intents.find((i) => i.id === id)!; }
   async markSwept(id: string, swept: string) { Object.assign(this.find(id), { status: "swept", sweptUsdc: swept }); }
   async markSkipped(id: string, reason: string) { Object.assign(this.find(id), { status: "skipped", lastError: reason }); }
@@ -52,6 +57,14 @@ describe("toIntent", () => {
     })).toMatchObject({ source: "deposit", amountUsdc: "1.5" });
   });
 
+  it("in funder mode records borrow margin even though the contract reports it as going to perp", () => {
+    expect(toIntent(borrowLog({ marginToPerp: true }), true)).toMatchObject({ source: "borrow", amountUsdc: "500" });
+    expect(toIntent(borrowLog({ marginAmount: 0n }), true)).toBeNull();
+    expect(toIntent({
+      event: "HlCoreMarginDeposited", address: ACCOUNT, txHash: "0xbb", logIndex: 0, blockNumber: 1, amount: 3_000_000n, toPerp: true,
+    }, true)).toMatchObject({ source: "deposit", amountUsdc: "3" });
+  });
+
   it("ignores margin that already went to perp, and zero margin", () => {
     expect(toIntent(borrowLog({ marginToPerp: true }))).toBeNull();
     expect(toIntent(borrowLog({ marginAmount: 0n }))).toBeNull();
@@ -63,7 +76,7 @@ describe("toIntent", () => {
 });
 
 describe("FundingWatcher", () => {
-  function setup(logs: AccountLog[], head = 100, accounts: Address[] = [ACCOUNT]) {
+  function setup(logs: AccountLog[], head = 100, accounts: Address[] = [ACCOUNT], chunkBlocks?: number) {
     const store = new FakeFundingStore();
     const requests: [number, number][] = [];
     const source: LogSource = {
@@ -77,7 +90,7 @@ describe("FundingWatcher", () => {
     const bus = newBus();
     const changed: string[] = [];
     bus.on("funding.changed", (e) => { changed.push(e.hlAccount); });
-    const watcher = new FundingWatcher(source, registry, store, bus, silentLog, 0);
+    const watcher = new FundingWatcher(source, registry, store, bus, silentLog, 0, chunkBlocks);
     return { store, requests, watcher, changed };
   }
 
@@ -97,6 +110,13 @@ describe("FundingWatcher", () => {
     store.cursor.set("account_events", 99);
     await watcher.poll();
     expect(requests).toEqual([[100, 599], [600, 1099], [1100, 1200]]);
+  });
+
+  it("honours a smaller chunk size for RPCs that cap eth_getLogs ranges", async () => {
+    const { store, watcher, requests } = setup([], 25, [ACCOUNT], 10);
+    store.cursor.set("account_events", 4);
+    await watcher.poll();
+    expect(requests).toEqual([[5, 14], [15, 24], [25, 25]]);
   });
 
   it("ignores Account-shaped events emitted by anything that isn't an Account", async () => {
@@ -221,5 +241,65 @@ describe("formatUsdc", () => {
     expect(formatUsdc(0.1234567)).toBe("0.123456");
     expect(formatUsdc(1.0000004)).toBe("1");
     expect(formatUsdc(2.5)).toBe("2.5");
+  });
+});
+
+describe("FunderForwarder", () => {
+  const FUNDER_KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d" as const;
+  let store: FakeFundingStore;
+  let info: FakeInfo;
+  let traders: FakeTraders;
+  let forwarder: FunderForwarder;
+
+  const addIntent = (amount: string, source: FundingSource = "borrow", n = store.intents.length) =>
+    store.insertIntent({ hlAccountAddress: ACCOUNT, source, amountUsdc: amount, txHash: `0x${n}`, logIndex: 0 });
+
+  beforeEach(() => {
+    store = new FakeFundingStore();
+    info = new FakeInfo();
+    traders = new FakeTraders();
+    forwarder = new FunderForwarder({ bus: newBus(), log: silentLog, store, info, traders, funderKey: FUNDER_KEY });
+  });
+
+  it("pays the borrow margin from the funder's perp balance to the Account's perp balance", async () => {
+    await addIntent("10");
+    await forwarder.forwardAll();
+    expect(traders.funderPayouts).toEqual([{ destination: ACCOUNT, token: "USDC:0xabc", amount: "10" }]);
+    expect(store.intents[0]).toMatchObject({ status: "swept", sweptUsdc: "10" });
+  });
+
+  it("leaves the intent pending while the funder's perp balance is too low", async () => {
+    await addIntent("10");
+    info.state = { accountValue: 5, withdrawable: 5, positions: [] };
+    await forwarder.forwardAll();
+    expect(traders.funderPayouts).toEqual([]);
+    expect(store.intents[0]!.status).toBe("pending");
+  });
+
+  it("counts a refused payout as an attempt and keeps order", async () => {
+    await addIntent("10");
+    await addIntent("20");
+    traders.failFunder = new Error("rejected");
+    await forwarder.forwardAll();
+    expect(store.intents.map((i) => i.attempts)).toEqual([1, 0]);
+    expect(store.intents.map((i) => i.status)).toEqual(["pending", "pending"]);
+  });
+
+  it("pays deposit intents too", async () => {
+    await addIntent("3", "deposit");
+    await forwarder.forwardAll();
+    expect(traders.funderPayouts).toEqual([{ destination: ACCOUNT, token: "USDC:0xabc", amount: "3" }]);
+  });
+
+  it("makes the sweeper skip borrow intents when it is limited to deposits", async () => {
+    await addIntent("10");
+    const agents = new FakeAgentRepo();
+    agents.agents.set("a", makeAgent());
+    info.spot = 10;
+    const sweeper = new FundingSweeper({
+      bus: newBus(), log: silentLog, store, agents, info, traders, keyOf: () => "0xdeadbeef", sources: ["deposit"],
+    });
+    await sweeper.sweepAll();
+    expect(traders.trader.transfers).toEqual([]);
   });
 });

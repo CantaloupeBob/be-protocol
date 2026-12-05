@@ -80,7 +80,7 @@ Events now emitted (declared in `IAccount`) for the backend to index:
 | `TradingEnabled(apiWallet, apiWalletName)` | agent submitted to Core; poll `extraAgents` until approved, then sweep |
 | `HlCorePerpToSpot(amount)` / `HlCoreBridgedToEvm(amount)` | Core fund movements (owner and liquidation paths); refresh balances |
 | `UsdcWithdrawn(to, amount)` | exit completed |
-| `CollateralDeposited` / `CollateralWithdrawn` / `CollateralSeized` / `Repaid` | loan state for the UI / indexer |
+| `CollateralDeposited` / `CollateralWithdrawn` / `CollateralSeized` / `Repaid` | loan state for the UI |
 
 `AccountFactory.CreateAccount(accountOwner, account)` now has **both fields indexed**, so the owner EOA to Account lookup
 (finding 0.1) is a single `getLogs` topic filter.
@@ -287,7 +287,7 @@ New `commands` table: `id, hl_account, type, params, status(pending|running|done
 `cancel_orders` and `transfer` (spot <-> perp), woken by `NOTIFY commands_created` plus a 2 s poll, sharing the trigger
 executor's per-Account queue. Interrupted commands are settled by `cloid` lookup or failed, never re-run. The API
 creates the rows. `hl-state` / `exit-plan` reads and the `/funding/sweep` kick are not built. `transfer` assumes
-`agentSendAsset` works for contract Accounts in both directions (unverified on testnet). Account discovery is not done here: `idx-protocol` (Ponder) indexes `CreateAccount` / `OwnershipTransferred` and the API reads it.
+`agentSendAsset` works for contract Accounts in both directions (unverified on testnet). Account discovery is not done here: clients read `AccountFactory.getAccounts(owner)` on-chain.
 
 | Method | Path | Signed action | Purpose |
 |---|---|---|---|

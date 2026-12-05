@@ -33,7 +33,7 @@ HyperEVM logs ──> FundingWatcher ──> funding_intents ──> FundingSwee
   command and a trigger on one Account never interleave. Orders carry `cloid`s derived from the command id, so a restart can ask
   the exchange what happened; cancels and transfers can't be looked up, so a restart fails them ("Interrupted by a restart; check
   the Account") instead of re-running them. A command that waited more than 5 minutes is failed as expired, not run late.
-- **Account discovery** is not done here: `idx-protocol` (a Ponder indexer) follows `CreateAccount` / `OwnershipTransferred` and the API reads it.
+- **Account discovery** is not done here: clients read `AccountFactory.getAccounts(owner)` on-chain.
 - **One active instance.** A Postgres advisory lock; a second instance stands by, and a lost lock exits the process.
 
 ## Setup

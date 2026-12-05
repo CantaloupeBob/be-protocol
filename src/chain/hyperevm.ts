@@ -37,7 +37,12 @@ export interface AccountRegistry {
   /** Current owner per `AccountFactory.accountToUser`, or null if `account` isn't a protocol Account. */
   ownerOf(account: Address): Promise<Address | null>;
   isAccount(address: Address): Promise<boolean>;
+  /** Optional: resolve many addresses in one RPC call so later `isAccount` calls hit the cache. */
+  prefetch?(addresses: Address[]): Promise<void>;
 }
+
+// Canonical Multicall3, deployed on HyperEVM mainnet and testnet.
+const MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11" as const;
 
 export function createEvmClient(rpcUrl: string) {
   return createPublicClient({ transport: http(rpcUrl, { timeout: 10_000, retryCount: 2 }) });
@@ -60,6 +65,29 @@ export class EvmAccounts implements AccountRegistry {
       args: [account],
     });
     return owner === zeroAddress ? null : getAddress(owner);
+  }
+
+  /** One Multicall3 call for every address not yet known to be an Account. Best-effort: failures fall back to `isAccount`. */
+  async prefetch(addresses: Address[]): Promise<void> {
+    const unknown = [...new Set(addresses.map((a) => a.toLowerCase() as Address))].filter((a) => !this.known.has(a));
+    if (unknown.length === 0) return;
+    try {
+      const results = await this.client.multicall({
+        multicallAddress: MULTICALL3,
+        allowFailure: true,
+        contracts: unknown.map((account) => ({
+          address: this.factory,
+          abi: factoryAbi,
+          functionName: "accountToUser",
+          args: [account],
+        })),
+      });
+      results.forEach((r, i) => {
+        if (r.status === "success" && r.result !== zeroAddress) this.known.set(unknown[i]!, true);
+      });
+    } catch {
+      // Ignore: isAccount will query individually.
+    }
   }
 
   /** Cached: an address's Account-ness never changes once the factory has registered it. */

@@ -104,6 +104,16 @@ export interface AgentTrader {
   cancelOrders(orders: { asset: number; oid: number }[]): Promise<CancelOutcome>;
 }
 
+/**
+ * Testnet workaround: EVM -> Core bridging is broken there, so a funder EOA that already holds USDC on Core perp
+ * pays borrowers' margin out on Core instead.
+ */
+export interface FunderTrader {
+  /** Moves USDC from the funder's perp balance to `destination`'s perp balance. */
+  sendPerpUsdc(p: { destination: Address; token: string; amount: string }): Promise<void>;
+}
+
 export interface TraderFactory {
   forAgent(privateKey: Hex): AgentTrader;
+  forFunder(privateKey: Hex): FunderTrader;
 }
