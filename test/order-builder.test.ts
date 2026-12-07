@@ -117,6 +117,14 @@ describe("validateTrade", () => {
   });
 });
 
+describe("sizeBase", () => {
+  it("sizes by units regardless of the fire price", () => {
+    const t = makeTrigger({ sizeUsdc: null, sizeBase: "0.25" });
+    expect(buildEntry(t, BTC, 100_000).size).toBe("0.25");
+    expect(buildEntry(t, BTC, 50_000).size).toBe("0.25");
+  });
+});
+
 describe("TradeSpec", () => {
   it("is satisfied by a Trigger and by a plain spec (commands), with the same orders", () => {
     const t = makeTrigger({ takeProfitPct: 10, stopLossPct: 5 });

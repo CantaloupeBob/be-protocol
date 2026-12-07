@@ -117,7 +117,9 @@ export const triggers = pgTable(
     asset: text("asset").notNull(), // Hyperliquid coin name, e.g. "BTC"
     isLong: boolean("is_long").notNull(),
     // Notional position size in USDC (not margin): margin required = sizeUsdc / leverage.
-    sizeUsdc: numeric("size_usdc", { precision: 30, scale: 6 }).notNull(),
+    sizeUsdc: numeric("size_usdc", { precision: 30, scale: 6 }),
+    // Position size in whole base-asset units (e.g. BTC); exactly one of sizeUsdc/sizeBase is set.
+    sizeBase: numeric("size_base", { precision: 30, scale: 10 }),
     leverage: integer("leverage").notNull(),
     marginMode: marginMode("margin_mode").notNull().default("cross"),
     reduceOnly: boolean("reduce_only").notNull().default(false),

@@ -4,6 +4,14 @@ import type { AssetMeta, OrderSpec } from "../../hl/ports.js";
 import { roundPrice, roundSize } from "../../hl/rounding.js";
 import type { Trigger } from "../../db/schema.js";
 
+/** Estimated notional in USDC at `px`. */
+export function notionalOf(
+  t: Pick<TradeSpec, "sizeUsdc" | "sizeBase">,
+  px: number,
+): number {
+  return t.sizeBase != null ? Number(t.sizeBase) * px : Number(t.sizeUsdc);
+}
+
 /** A problem with the trade itself. `message` is shown to the user as the failure reason. */
 export class TradeError extends Error {}
 
@@ -12,19 +20,20 @@ export class TradeError extends Error {}
  * does a user command (its id seeds the client order ids; both are uuids, so
  * they never collide).
  */
-export type TradeSpec = Pick<
-  Trigger,
-  | "id"
-  | "asset"
-  | "isLong"
-  | "sizeUsdc"
-  | "leverage"
-  | "marginMode"
-  | "reduceOnly"
-  | "maxSlippageBps"
-  | "takeProfitPct"
-  | "stopLossPct"
->;
+export type TradeSpec = Partial<Pick<Trigger, "sizeBase">> &
+  Pick<
+    Trigger,
+    | "id"
+    | "asset"
+    | "isLong"
+    | "sizeUsdc"
+    | "leverage"
+    | "marginMode"
+    | "reduceOnly"
+    | "maxSlippageBps"
+    | "takeProfitPct"
+    | "stopLossPct"
+  >;
 
 export type OrderKind = "entry" | "take_profit" | "stop_loss" | "close";
 
@@ -42,7 +51,9 @@ const slippage = (bps: number) => bps / 10_000;
 export function validateTrade(t: TradeSpec, meta: AssetMeta): void {
   if (meta.isDelisted) throw new TradeError(`${t.asset} is delisted`);
   if (t.leverage > meta.maxLeverage) {
-    throw new TradeError(`Leverage ${t.leverage}x exceeds ${t.asset} max of ${meta.maxLeverage}x`);
+    throw new TradeError(
+      `Leverage ${t.leverage}x exceeds ${t.asset} max of ${meta.maxLeverage}x`,
+    );
   }
   // A stop below zero (long) can never trigger; reject instead of entering unprotected.
   if (t.isLong && t.stopLossPct !== null && t.stopLossPct >= 100) {
@@ -53,13 +64,21 @@ export function validateTrade(t: TradeSpec, meta: AssetMeta): void {
 /**
  * Market-style entry: an IOC limit order `maxSlippageBps` through the reference
  * price. `isLong` means buy, so with `reduceOnly` it closes a short.
- * `sizeUsdc` is notional: size = sizeUsdc / price.
+ * `sizeUsdc` is notional: size = sizeUsdc / price. `sizeBase` is a fixed unit
+ * amount and wins when set, so the exposure doesn't depend on the fire price.
  */
-export function buildEntry(t: TradeSpec, meta: AssetMeta, refPx: number): OrderSpec {
-  const notional = Number(t.sizeUsdc);
-  const size = roundSize(notional / refPx, meta.szDecimals);
+export function buildEntry(
+  t: TradeSpec,
+  meta: AssetMeta,
+  refPx: number,
+): OrderSpec {
+  const units =
+    t.sizeBase != null ? Number(t.sizeBase) : Number(t.sizeUsdc) / refPx;
+  const size = roundSize(units, meta.szDecimals);
   if (Number(size) <= 0) {
-    throw new TradeError(`Order size rounds to zero (${notional} USDC at ${refPx})`);
+    throw new TradeError(
+      `Order size rounds to zero (${units} ${t.asset} at ${refPx})`,
+    );
   }
   const value = Number(size) * refPx;
   if (!t.reduceOnly && value < MIN_ORDER_NOTIONAL_USD) {
@@ -71,7 +90,11 @@ export function buildEntry(t: TradeSpec, meta: AssetMeta, refPx: number): OrderS
   return {
     asset: meta.index,
     isBuy: t.isLong,
-    price: roundPrice(refPx * (t.isLong ? 1 + slip : 1 - slip), meta.szDecimals, t.isLong ? "up" : "down"),
+    price: roundPrice(
+      refPx * (t.isLong ? 1 + slip : 1 - slip),
+      meta.szDecimals,
+      t.isLong ? "up" : "down",
+    ),
     size,
     reduceOnly: t.reduceOnly,
     type: { kind: "ioc" },
@@ -94,7 +117,11 @@ export function buildProtective(
   const closeIsBuy = !t.isLong;
   const slip = slippage(t.maxSlippageBps);
 
-  const add = (kind: "take_profit" | "stop_loss", pct: number, favourable: boolean) => {
+  const add = (
+    kind: "take_profit" | "stop_loss",
+    pct: number,
+    favourable: boolean,
+  ) => {
     // long: TP is above entry, SL below; short: the reverse
     const up = t.isLong === favourable;
     const triggerPx = entryPx * (1 + (up ? pct : -pct) / 100);
@@ -104,7 +131,11 @@ export function buildProtective(
       order: {
         asset: meta.index,
         isBuy: closeIsBuy,
-        price: roundPrice(triggerPx * (closeIsBuy ? 1 + slip : 1 - slip), meta.szDecimals, closeIsBuy ? "up" : "down"),
+        price: roundPrice(
+          triggerPx * (closeIsBuy ? 1 + slip : 1 - slip),
+          meta.szDecimals,
+          closeIsBuy ? "up" : "down",
+        ),
         size: filledSize,
         reduceOnly: true,
         type: {
@@ -135,16 +166,25 @@ export function buildClose(
   refPx: number,
 ): OrderSpec {
   const abs = Math.abs(szi);
-  const size = roundSize(percent >= 100 ? abs : (abs * percent) / 100, meta.szDecimals);
+  const size = roundSize(
+    percent >= 100 ? abs : (abs * percent) / 100,
+    meta.szDecimals,
+  );
   if (Number(size) <= 0) {
-    throw new TradeError(`Close size rounds to zero (${percent}% of ${abs} ${meta.name})`);
+    throw new TradeError(
+      `Close size rounds to zero (${percent}% of ${abs} ${meta.name})`,
+    );
   }
   const isBuy = szi < 0;
   const slip = slippage(c.maxSlippageBps);
   return {
     asset: meta.index,
     isBuy,
-    price: roundPrice(refPx * (isBuy ? 1 + slip : 1 - slip), meta.szDecimals, isBuy ? "up" : "down"),
+    price: roundPrice(
+      refPx * (isBuy ? 1 + slip : 1 - slip),
+      meta.szDecimals,
+      isBuy ? "up" : "down",
+    ),
     size,
     reduceOnly: true,
     type: { kind: "ioc" },

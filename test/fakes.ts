@@ -45,6 +45,7 @@ export function makeTrigger(over: Partial<Trigger> = {}): Trigger {
     asset: "BTC",
     isLong: true,
     sizeUsdc: "1000.000000",
+    sizeBase: null,
     leverage: 5,
     marginMode: "cross",
     reduceOnly: false,

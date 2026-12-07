@@ -6,7 +6,7 @@ import { FAILURE_REASON_MAX_CHARS, MARGIN_BUFFER } from "../../constants.js";
 import type { Agent, Trigger } from "../../db/schema.js";
 import type { AgentTrader, HlInfo, OrderOutcome, OrderSpec, TraderFactory } from "../../hl/ports.js";
 import { agentPrivateKey } from "../agents/keystore.js";
-import { buildEntry, buildProtective, cloidFor, TradeError, validateTrade } from "./order-builder.js";
+import { buildEntry, buildProtective, cloidFor, notionalOf, TradeError, validateTrade } from "./order-builder.js";
 import type { AgentRepo, ExecutionLog, TriggerRepo } from "./repo.js";
 
 export interface AccountOwners {
@@ -118,7 +118,7 @@ export class OrderExecutor {
         throw new TradeError(`No open ${t.isLong ? "short" : "long"} ${t.asset} position to reduce`);
       }
     } else {
-      const required = (Number(t.sizeUsdc) / t.leverage) * MARGIN_BUFFER;
+      const required = (notionalOf(t, px) / t.leverage) * MARGIN_BUFFER;
       if (state.withdrawable < required) {
         throw new TradeError(
           `Insufficient free margin: about ${required.toFixed(2)} USDC needed, ${state.withdrawable.toFixed(2)} available`,
