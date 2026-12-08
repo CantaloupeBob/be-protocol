@@ -35,6 +35,7 @@ export function toIntent(log: AccountLog, funderMode = false): NewIntent | null 
 export class FundingWatcher {
   private timer?: ReturnType<typeof setTimeout>;
   private running = false;
+  private chunkBlocks: number;
 
   constructor(
     private readonly source: LogSource,
@@ -43,10 +44,12 @@ export class FundingWatcher {
     private readonly bus: EventBus,
     private readonly log: Logger,
     private readonly startBlock?: number,
-    private readonly chunkBlocks: number = EVM_LOG_CHUNK_BLOCKS,
+    chunkBlocks: number = EVM_LOG_CHUNK_BLOCKS,
     private readonly pollIntervalMs: number = EVM_POLL_INTERVAL_MS,
     private readonly funderMode = false,
-  ) {}
+  ) {
+    this.chunkBlocks = chunkBlocks;
+  }
 
   start(): void {
     this.running = true;
@@ -75,7 +78,17 @@ export class FundingWatcher {
 
     while (from <= latest) {
       const to = Math.min(from + this.chunkBlocks - 1, latest);
-      const logs = await this.source.accountLogs(from, to);
+      let logs: AccountLog[];
+      try {
+        logs = await this.source.accountLogs(from, to);
+      } catch (err) {
+        // Providers cap eth_getLogs ranges (e.g. 10 blocks on Alchemy free tier); shrink and retry.
+        const limit = parseRangeLimit(err);
+        if (limit === undefined || limit >= to - from + 1) throw err;
+        this.log.warn({ from, to, limit }, "log range rejected by RPC; reducing chunk size");
+        this.chunkBlocks = limit;
+        continue;
+      }
       await this.accounts.prefetch?.(logs.map((l) => l.address));
       for (const log of logs) {
         const intent = toIntent(log, this.funderMode);
@@ -96,4 +109,18 @@ export class FundingWatcher {
     }
     return created;
   }
+}
+
+/** Extracts the max block range from provider errors like "up to a 10 block range" or "[0x1, 0xa]". */
+export function parseRangeLimit(err: unknown): number | undefined {
+  const text = [(err as any)?.details, (err as any)?.shortMessage, (err as any)?.message].filter(Boolean).join("\n");
+  if (!/block range|range.*(too large|exceed|limit)|limit exceeded/i.test(text)) return undefined;
+  const hex = text.match(/\[(0x[0-9a-f]+),\s*(0x[0-9a-f]+)\]/i);
+  if (hex) {
+    const n = Number(BigInt(hex[2]!) - BigInt(hex[1]!) + 1n);
+    if (n > 0) return n;
+  }
+  const num = text.match(/(?:up to|max(?:imum)?(?: of)?|limit(?: of)?)\s*(?:a\s*)?(\d+)\s*block/i);
+  if (num) return Math.max(1, Number(num[1]));
+  return 1;
 }
