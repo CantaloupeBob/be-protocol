@@ -6,6 +6,7 @@ import { ACCOUNT_EVENTS_CURSOR, EVM_LOG_CHUNK_BLOCKS, EVM_POLL_INTERVAL_MS } fro
 import type { FundingStore, NewIntent } from "./funding-store.js";
 
 const USDC_DECIMALS = 6;
+const CATCH_UP_DELAY_MS = 300;
 
 /**
  * The part of an Account event the sweeper cares about: margin that was left in
@@ -36,6 +37,7 @@ export class FundingWatcher {
   private timer?: ReturnType<typeof setTimeout>;
   private running = false;
   private chunkBlocks: number;
+  private failures = 0;
 
   constructor(
     private readonly source: LogSource,
@@ -54,12 +56,17 @@ export class FundingWatcher {
   start(): void {
     this.running = true;
     const loop = async () => {
+      let delay = this.pollIntervalMs;
       try {
         await this.poll();
+        this.failures = 0;
       } catch (err) {
-        this.log.error({ err }, "account event poll failed");
+        // Back off on errors (notably 429s) so a rate-limited RPC can recover; the cursor keeps progress.
+        this.failures++;
+        delay = Math.min(this.pollIntervalMs * 2 ** this.failures, 60_000);
+        this.log.error({ err, retryInMs: delay }, "account event poll failed");
       }
-      if (this.running) this.timer = setTimeout(loop, this.pollIntervalMs);
+      if (this.running) this.timer = setTimeout(loop, delay);
     };
     void loop();
   }
@@ -106,6 +113,8 @@ export class FundingWatcher {
       // Advance only after the whole chunk is stored; a crash replays it harmlessly.
       await this.store.setCursor(ACCOUNT_EVENTS_CURSOR, to);
       from = to + 1;
+      // Pace catch-up so a small chunk size doesn't burst past the provider's rate limit.
+      if (from <= latest) await new Promise((r) => setTimeout(r, CATCH_UP_DELAY_MS));
     }
     return created;
   }
