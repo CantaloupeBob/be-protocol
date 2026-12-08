@@ -6,6 +6,8 @@ import { ACCOUNT_EVENTS_CURSOR, EVM_LOG_CHUNK_BLOCKS, EVM_POLL_INTERVAL_MS } fro
 import type { FundingStore, NewIntent } from "./funding-store.js";
 
 const USDC_DECIMALS = 6;
+/** Most recent blocks the tip scan covers per pass; older ones are left to the cursor-based poll. */
+const TIP_MAX_BLOCKS = 100;
 const CATCH_UP_DELAY_MS = 100;
 
 /**
@@ -38,6 +40,8 @@ export class FundingWatcher {
   private running = false;
   private chunkBlocks: number;
   private failures = 0;
+  private tipTimer?: ReturnType<typeof setTimeout>;
+  private tipBlock?: number;
 
   constructor(
     private readonly source: LogSource,
@@ -69,11 +73,56 @@ export class FundingWatcher {
       if (this.running) this.timer = setTimeout(loop, delay);
     };
     void loop();
+    const tipLoop = async () => {
+      try {
+        await this.scanTip();
+      } catch (err) {
+        this.log.warn({ err }, "account event tip scan failed");
+      }
+      if (this.running) this.tipTimer = setTimeout(tipLoop, this.pollIntervalMs * 2);
+    };
+    void tipLoop();
   }
 
   stop(): void {
     this.running = false;
     clearTimeout(this.timer);
+    clearTimeout(this.tipTimer);
+  }
+
+  private async record(logs: AccountLog[]): Promise<number> {
+    let created = 0;
+    await this.accounts.prefetch?.(logs.map((l) => l.address));
+    for (const log of logs) {
+      const intent = toIntent(log, this.funderMode);
+      if (!intent) continue;
+      if (!(await this.accounts.isAccount(log.address))) {
+        this.log.warn({ emitter: log.address, tx: log.txHash }, "ignoring Account-shaped event from a non-Account");
+        continue;
+      }
+      if (await this.store.insertIntent(intent)) {
+        created++;
+        this.log.info({ account: intent.hlAccountAddress, usdc: intent.amountUsdc, source: intent.source }, "funding intent recorded");
+        this.bus.emit("funding.changed", { hlAccount: intent.hlAccountAddress });
+      }
+    }
+    return created;
+  }
+
+  /**
+   * Scans only the newest blocks, independent of the cursor, so fresh events are picked up even while `poll` is still
+   * working through a backlog. Overlap with `poll` is harmless: intents are unique per log.
+   */
+  async scanTip(): Promise<number> {
+    const latest = await this.source.latestBlock();
+    const from = this.tipBlock === undefined ? latest : Math.max(this.tipBlock + 1, latest - TIP_MAX_BLOCKS + 1);
+    let created = 0;
+    for (let start = from; start <= latest; start += this.chunkBlocks) {
+      const to = Math.min(start + this.chunkBlocks - 1, latest);
+      created += await this.record(await this.source.accountLogs(start, to));
+      this.tipBlock = to;
+    }
+    return created;
   }
 
   /** Processes every block since the cursor. Returns the number of new intents. */
@@ -99,20 +148,7 @@ export class FundingWatcher {
         this.chunkBlocks = limit;
         continue;
       }
-      await this.accounts.prefetch?.(logs.map((l) => l.address));
-      for (const log of logs) {
-        const intent = toIntent(log, this.funderMode);
-        if (!intent) continue;
-        if (!(await this.accounts.isAccount(log.address))) {
-          this.log.warn({ emitter: log.address, tx: log.txHash }, "ignoring Account-shaped event from a non-Account");
-          continue;
-        }
-        if (await this.store.insertIntent(intent)) {
-          created++;
-          this.log.info({ account: intent.hlAccountAddress, usdc: intent.amountUsdc, source: intent.source }, "funding intent recorded");
-          this.bus.emit("funding.changed", { hlAccount: intent.hlAccountAddress });
-        }
-      }
+      created += await this.record(logs);
       // Advance only after the whole chunk is stored; a crash replays it harmlessly.
       await this.store.setCursor(ACCOUNT_EVENTS_CURSOR, to);
       from = to + 1;
