@@ -6,7 +6,7 @@ import { ACCOUNT_EVENTS_CURSOR, EVM_LOG_CHUNK_BLOCKS, EVM_POLL_INTERVAL_MS } fro
 import type { FundingStore, NewIntent } from "./funding-store.js";
 
 const USDC_DECIMALS = 6;
-const CATCH_UP_DELAY_MS = 300;
+const CATCH_UP_DELAY_MS = 100;
 
 /**
  * The part of an Account event the sweeper cares about: margin that was left in
@@ -63,7 +63,7 @@ export class FundingWatcher {
       } catch (err) {
         // Back off on errors (notably 429s) so a rate-limited RPC can recover; the cursor keeps progress.
         this.failures++;
-        delay = Math.min(this.pollIntervalMs * 2 ** this.failures, 60_000);
+        delay = Math.min(this.pollIntervalMs * 2 ** this.failures, 15_000);
         this.log.error({ err, retryInMs: delay }, "account event poll failed");
       }
       if (this.running) this.timer = setTimeout(loop, delay);
@@ -82,6 +82,9 @@ export class FundingWatcher {
     const cursor = await this.store.getCursor(ACCOUNT_EVENTS_CURSOR);
     let from = cursor !== undefined ? cursor + 1 : (this.startBlock ?? latest);
     let created = 0;
+    if (latest - from > this.chunkBlocks * 5) {
+      this.log.info({ cursor: from - 1, latest, behind: latest - from + 1, chunk: this.chunkBlocks }, "account event watcher is catching up");
+    }
 
     while (from <= latest) {
       const to = Math.min(from + this.chunkBlocks - 1, latest);
